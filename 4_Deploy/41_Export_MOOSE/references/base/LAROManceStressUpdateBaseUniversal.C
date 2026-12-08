@@ -915,6 +915,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
 
   //compute ROM strain rate 
   _input_values[_stress_input_index] = trial_stress_mpa;
+  const GenericReal<is_ad> physical_trial_stress_mpa = trial_stress_mpa;
   GenericReal<is_ad> dtotal_rom_effective_strain_inc_dstress = 0.0;
   GenericReal<is_ad> scaled_strain_rate = 0.0;
   auto strainrate_output =
@@ -940,15 +941,27 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
   GenericReal<is_ad> dedot_dedot_scaled = scaled_strain_rate;
   convertOutput(dedot_dedot_scaled, _output_transform, _strain_output_index, 1, 1, true);
 
+  // computeROM() applies the configured applicability policy to a working copy and then
+  // writes the policy-modified values back to _input_values.  If USELIMIT replaced stress,
+  // the forward residual is locally constant with respect to the physical stress.  Comparing
+  // the pre-policy and post-policy values supplies the missing derivative of that projection.
+  const GenericReal<is_ad> dstress_policy_dstress =
+      MetaPhysicL::raw_value(_input_values[_stress_input_index]) ==
+              MetaPhysicL::raw_value(physical_trial_stress_mpa)
+          ? 1.0
+          : 0.0;
+
   // back-transform the stress input with derivative to physical space (_dt = 1)
-  GenericReal<is_ad> dsigma_mapped_dsigma = trial_stress_mpa; 
+  GenericReal<is_ad> dsigma_mapped_dsigma = _input_values[_stress_input_index];
   convertOutput(dsigma_mapped_dsigma, _input_transform, _stress_input_index, 1, 1, true);
 
   // back-transform for derivative (review for correctness)
   dtotal_rom_effective_strain_inc_dstress += dedot_dedot_scaled * dedot_mapped_dsigma_mapped  * dsigma_mapped_dsigma * _dt;
 
   // _derivative = dR/dscalar
-  _derivative = dtotal_rom_effective_strain_inc_dstress * dtrial_stress_dscalar - 1.0;
+  _derivative = dtotal_rom_effective_strain_inc_dstress * dstress_policy_dstress *
+                    dtrial_stress_dscalar -
+                1.0;
 
   if (_verbose)
   {
