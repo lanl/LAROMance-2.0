@@ -303,6 +303,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::LAROManceStressUpdateBaseUnivers
                                       this->_base_name + "cell_dislocations_step")
                                 : nullptr),
     _plastic_strain_increment(),
+    _accumulated_effective_creep_strain_increment(0.0),
 
     _number_of_substeps(
         this->template declareProperty<Real>(this->_base_name + "number_of_substeps")),
@@ -800,6 +801,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::resetIncrementalMaterialProperti
     _wall_dislocation_increment = 0.0;
 
   _plastic_strain_increment.zero();
+  _accumulated_effective_creep_strain_increment = 0.0;
 
   if (_wall_dislocations_step)
     (*_wall_dislocations_step)[_qp] = 0.0;
@@ -827,8 +829,6 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressInitialize(
 {
   RadialReturnCreepStressUpdateBaseTempl<is_ad>::computeStressInitialize(effective_trial_stress,
                                                                          elasticity_tensor);
-  // Previous substep creep strain
-  RankTwoTensor creep_strain_substep = this->_creep_strain_old[_qp] + _plastic_strain_increment;
 
   // Prepare old values
   if (_cell_dislocations)
@@ -852,8 +852,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressInitialize(
   _old_input_values[_strain_output_index] =
       _creep_strain_old_forcing_function
           ? _creep_strain_old_forcing_function->value(_t, _q_point[_qp])
-          : MetaPhysicL::raw_value(
-                std::sqrt((creep_strain_substep).doubleContraction(creep_strain_substep) / 1.5));
+          : this->_effective_inelastic_strain_old[_qp] +
+                _accumulated_effective_creep_strain_increment;
 
   // Prepare input values
   // Cell dislocations
@@ -2360,6 +2360,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressFinalize(
 
   // For (possibly) substepping.
   _plastic_strain_increment += MetaPhysicL::raw_value(plastic_strain_increment);
+  _accumulated_effective_creep_strain_increment +=
+      MetaPhysicL::raw_value(this->_effective_inelastic_strain_increment);
 
   if (_verbose)
   { 

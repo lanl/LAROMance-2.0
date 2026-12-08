@@ -805,6 +805,9 @@ protected:
   /// Total plastic strain increment in step (summing substep contributions)
   RankTwoTensor _plastic_strain_increment;
 
+  /// Accumulated equivalent creep increment in this step, including completed substeps
+  Real _accumulated_effective_creep_strain_increment;
+
   /// Material property capturing number of substeps for output purposes (defaults to one if substepping isn't used)
   MaterialProperty<Real> & _number_of_substeps;
 
