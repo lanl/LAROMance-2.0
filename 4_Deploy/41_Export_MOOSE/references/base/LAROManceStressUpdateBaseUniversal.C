@@ -303,6 +303,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::LAROManceStressUpdateBaseUnivers
                                       this->_base_name + "cell_dislocations_step")
                                 : nullptr),
     _plastic_strain_increment(),
+    _accumulated_effective_creep_strain_increment(0.0),
 
     _number_of_substeps(
         this->template declareProperty<Real>(this->_base_name + "number_of_substeps")),
@@ -800,6 +801,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::resetIncrementalMaterialProperti
     _wall_dislocation_increment = 0.0;
 
   _plastic_strain_increment.zero();
+  _accumulated_effective_creep_strain_increment = 0.0;
 
   if (_wall_dislocations_step)
     (*_wall_dislocations_step)[_qp] = 0.0;
@@ -827,8 +829,6 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressInitialize(
 {
   RadialReturnCreepStressUpdateBaseTempl<is_ad>::computeStressInitialize(effective_trial_stress,
                                                                          elasticity_tensor);
-  // Previous substep creep strain
-  RankTwoTensor creep_strain_substep = this->_creep_strain_old[_qp] + _plastic_strain_increment;
 
   // Prepare old values
   if (_cell_dislocations)
@@ -852,8 +852,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressInitialize(
   _old_input_values[_strain_output_index] =
       _creep_strain_old_forcing_function
           ? _creep_strain_old_forcing_function->value(_t, _q_point[_qp])
-          : MetaPhysicL::raw_value(
-                std::sqrt((creep_strain_substep).doubleContraction(creep_strain_substep) / 1.5));
+          : this->_effective_inelastic_strain_old[_qp] +
+                _accumulated_effective_creep_strain_increment;
 
   // Prepare input values
   // Cell dislocations
@@ -916,7 +916,9 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
   //compute ROM strain rate 
   _input_values[_stress_input_index] = trial_stress_mpa;
   GenericReal<is_ad> dtotal_rom_effective_strain_inc_dstress = 0.0;
-  auto strainrate_output = computeROM(_strain_output_index, _input_values, true);   
+  GenericReal<is_ad> scaled_strain_rate = 0.0;
+  auto strainrate_output =
+      computeROM(_strain_output_index, _input_values, true, &scaled_strain_rate);
   GenericReal<is_ad> edot = strainrate_output.first;
   GenericReal<is_ad> total_rom_effective_strain_inc = edot * _dt;       
   
@@ -935,7 +937,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
   // Derivative: dedot_disgma = dedot_dedot_mapped * dedot_mapped_dismga_mapped * dsigma_mapped_dsigma
   // =================================================================================================
   GenericReal<is_ad> dedot_mapped_dsigma_mapped = strainrate_output.second[_stress_input_index]; 
-  GenericReal<is_ad> dedot_dedot_scaled = edot;
+  GenericReal<is_ad> dedot_dedot_scaled = scaled_strain_rate;
   convertOutput(dedot_dedot_scaled, _output_transform, _strain_output_index, 1, 1, true);
 
   // back-transform the stress input with derivative to physical space (_dt = 1)
@@ -1025,7 +1027,8 @@ template <bool is_ad>
 std::pair<GenericReal<is_ad>, std::vector<GenericReal<is_ad>>>
 LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_index,
                                                           std::vector<GenericReal<is_ad>> & input_values,
-                                                          const bool derivative)
+                                                          const bool derivative,
+                                                          GenericReal<is_ad> * scaled_output)
 {
   // Add debug timers
   static int call_count = 0;
@@ -1083,7 +1086,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_in
 
   // MLP-fork:
   if (_use_mlp)
-    return computeMLP(out_index, working_inputs, raw_input_point, derivative);
+    return computeMLP(out_index, working_inputs, raw_input_point, derivative, scaled_output);
 
   // Grid-based fork:
   // Create a map of dimension names to element numbers
@@ -2027,6 +2030,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_in
   for (size_t i = 0; i < N.size(); ++i)
     y += N[i] * nodal_values[i];
   
+  if (scaled_output)
+    *scaled_output = y;
   // convert the output back to physical units, with dt = 1 so that the rate, and not the incremental update, is computed
   convertOutput(y, _output_transform, out_index, 1, 1, false);
 
@@ -2052,7 +2057,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeMLP(
     const unsigned out_index,
     const std::vector<GenericReal<is_ad>> & raw_inputs,
     const std::vector<GenericReal<is_ad>> & scaled_inputs,
-    const bool derivative)
+    const bool derivative,
+    GenericReal<is_ad> * scaled_output)
 {
   std::vector<GenericReal<is_ad>> dy_dx(_num_inputs, 0.0);
   Real y_scaled = 0.0;
@@ -2088,6 +2094,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeMLP(
   mooseError("MLP requested but MOOSE built without libtorch.");
 #endif
 
+  if (scaled_output)
+    *scaled_output = y_scaled;
   // Dimensional rate (dt = 1), same back-transform as grid path
   Real y_phys = y_scaled;
   convertOutput(y_phys, _output_transform, out_index, 1, 1, false);
@@ -2352,6 +2360,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeStressFinalize(
 
   // For (possibly) substepping.
   _plastic_strain_increment += MetaPhysicL::raw_value(plastic_strain_increment);
+  _accumulated_effective_creep_strain_increment +=
+      MetaPhysicL::raw_value(this->_effective_inelastic_strain_increment);
 
   if (_verbose)
   { 

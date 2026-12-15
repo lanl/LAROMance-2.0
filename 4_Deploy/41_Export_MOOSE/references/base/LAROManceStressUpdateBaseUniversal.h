@@ -125,15 +125,17 @@ protected:
    */
   std::pair<GenericReal<is_ad>, std::vector<GenericReal<is_ad>>>
   computeROM(const unsigned out_index,
-            std::vector<GenericReal<is_ad>> & input_values,
-            const bool derivative);
+             std::vector<GenericReal<is_ad>> & input_values,
+             const bool derivative,
+             GenericReal<is_ad> * scaled_output = nullptr);
   
   /// MLP fork of computeROM: same return contract (physical y, d(scaled y)/d(scaled x))
   std::pair<GenericReal<is_ad>, std::vector<GenericReal<is_ad>>>
   computeMLP(const unsigned out_index,
              const std::vector<GenericReal<is_ad>> & raw_inputs,
              const std::vector<GenericReal<is_ad>> & scaled_inputs,
-             const bool derivative);
+             const bool derivative,
+             GenericReal<is_ad> * scaled_output = nullptr);
 
   /// True if a TorchScript model is used instead of the FE grid
   bool _use_mlp{false};
@@ -307,9 +309,14 @@ protected:
 
         if (derivative)
         {
-          const auto u =
-              std::pow(10, MetaPhysicL::raw_value((logmax - logmin) * (x - b) / a + logmin));
-          x = u * std::log(10) * (logmax - logmin) / a * drom_output;
+          if (std::abs(MetaPhysicL::raw_value(x)) < 1e-8)
+            x = 0.0;
+          else
+          {
+            const auto u =
+                std::pow(10, MetaPhysicL::raw_value((logmax - logmin) * (x - b) / a + logmin));
+            x = u * std::log(10) * (logmax - logmin) / a * drom_output;
+          }
           x *= dt;
         }
         else
@@ -797,6 +804,9 @@ protected:
 
   /// Total plastic strain increment in step (summing substep contributions)
   RankTwoTensor _plastic_strain_increment;
+
+  /// Accumulated equivalent creep increment in this step, including completed substeps
+  Real _accumulated_effective_creep_strain_increment;
 
   /// Material property capturing number of substeps for output purposes (defaults to one if substepping isn't used)
   MaterialProperty<Real> & _number_of_substeps;
