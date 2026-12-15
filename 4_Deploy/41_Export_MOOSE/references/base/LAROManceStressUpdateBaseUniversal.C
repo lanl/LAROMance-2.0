@@ -915,8 +915,11 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
 
   //compute ROM strain rate 
   _input_values[_stress_input_index] = trial_stress_mpa;
+  const GenericReal<is_ad> physical_trial_stress_mpa = trial_stress_mpa;
   GenericReal<is_ad> dtotal_rom_effective_strain_inc_dstress = 0.0;
-  auto strainrate_output = computeROM(_strain_output_index, _input_values, true);   
+  GenericReal<is_ad> scaled_strain_rate = 0.0;
+  auto strainrate_output =
+      computeROM(_strain_output_index, _input_values, true, &scaled_strain_rate);
   GenericReal<is_ad> edot = strainrate_output.first;
   GenericReal<is_ad> total_rom_effective_strain_inc = edot * _dt;       
   
@@ -935,18 +938,30 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeResidual(
   // Derivative: dedot_disgma = dedot_dedot_mapped * dedot_mapped_dismga_mapped * dsigma_mapped_dsigma
   // =================================================================================================
   GenericReal<is_ad> dedot_mapped_dsigma_mapped = strainrate_output.second[_stress_input_index]; 
-  GenericReal<is_ad> dedot_dedot_scaled = edot;
+  GenericReal<is_ad> dedot_dedot_scaled = scaled_strain_rate;
   convertOutput(dedot_dedot_scaled, _output_transform, _strain_output_index, 1, 1, true);
 
+  // computeROM() applies the configured applicability policy to a working copy and then
+  // writes the policy-modified values back to _input_values.  If USELIMIT replaced stress,
+  // the forward residual is locally constant with respect to the physical stress.  Comparing
+  // the pre-policy and post-policy values supplies the missing derivative of that projection.
+  const GenericReal<is_ad> dstress_policy_dstress =
+      MetaPhysicL::raw_value(_input_values[_stress_input_index]) ==
+              MetaPhysicL::raw_value(physical_trial_stress_mpa)
+          ? 1.0
+          : 0.0;
+
   // back-transform the stress input with derivative to physical space (_dt = 1)
-  GenericReal<is_ad> dsigma_mapped_dsigma = trial_stress_mpa; 
+  GenericReal<is_ad> dsigma_mapped_dsigma = _input_values[_stress_input_index];
   convertOutput(dsigma_mapped_dsigma, _input_transform, _stress_input_index, 1, 1, true);
 
   // back-transform for derivative (review for correctness)
   dtotal_rom_effective_strain_inc_dstress += dedot_dedot_scaled * dedot_mapped_dsigma_mapped  * dsigma_mapped_dsigma * _dt;
 
   // _derivative = dR/dscalar
-  _derivative = dtotal_rom_effective_strain_inc_dstress * dtrial_stress_dscalar - 1.0;
+  _derivative = dtotal_rom_effective_strain_inc_dstress * dstress_policy_dstress *
+                    dtrial_stress_dscalar -
+                1.0;
 
   if (_verbose)
   {
@@ -1025,7 +1040,8 @@ template <bool is_ad>
 std::pair<GenericReal<is_ad>, std::vector<GenericReal<is_ad>>>
 LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_index,
                                                           std::vector<GenericReal<is_ad>> & input_values,
-                                                          const bool derivative)
+                                                          const bool derivative,
+                                                          GenericReal<is_ad> * scaled_output)
 {
   // Add debug timers
   static int call_count = 0;
@@ -1083,7 +1099,7 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_in
 
   // MLP-fork:
   if (_use_mlp)
-    return computeMLP(out_index, working_inputs, raw_input_point, derivative);
+    return computeMLP(out_index, working_inputs, raw_input_point, derivative, scaled_output);
 
   // Grid-based fork:
   // Create a map of dimension names to element numbers
@@ -2027,6 +2043,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeROM(const unsigned out_in
   for (size_t i = 0; i < N.size(); ++i)
     y += N[i] * nodal_values[i];
   
+  if (scaled_output)
+    *scaled_output = y;
   // convert the output back to physical units, with dt = 1 so that the rate, and not the incremental update, is computed
   convertOutput(y, _output_transform, out_index, 1, 1, false);
 
@@ -2052,7 +2070,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeMLP(
     const unsigned out_index,
     const std::vector<GenericReal<is_ad>> & raw_inputs,
     const std::vector<GenericReal<is_ad>> & scaled_inputs,
-    const bool derivative)
+    const bool derivative,
+    GenericReal<is_ad> * scaled_output)
 {
   std::vector<GenericReal<is_ad>> dy_dx(_num_inputs, 0.0);
   Real y_scaled = 0.0;
@@ -2088,6 +2107,8 @@ LAROManceStressUpdateBaseUniversalTempl<is_ad>::computeMLP(
   mooseError("MLP requested but MOOSE built without libtorch.");
 #endif
 
+  if (scaled_output)
+    *scaled_output = y_scaled;
   // Dimensional rate (dt = 1), same back-transform as grid path
   Real y_phys = y_scaled;
   convertOutput(y_phys, _output_transform, out_index, 1, 1, false);
